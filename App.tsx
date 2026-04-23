@@ -95,7 +95,7 @@ const App = () => {
   const [searching, setSearching] = useState(false);
   const [selectedMedia, setSelectedMedia] = useState<MediaItem | null>(null);
   const [episodes, setEpisodes] = useState<Episode[]>([]);
-  const [showEpisodes, setShowEpisodes] = useState(false);
+  const [showDetailsModal, setShowDetailsModal] = useState(false);
   const [players, setPlayers] = useState<Player[]>([]);
   const [downloads, setDownloads] = useState<Download[]>([]);
   const [showPlayer, setShowPlayer] = useState(false);
@@ -103,10 +103,12 @@ const App = () => {
   const [selectedSeason, setSelectedSeason] = useState('1');
   const [seasons, setSeasons] = useState<string[]>([]);
   const [loadingEpisodes, setLoadingEpisodes] = useState(false);
+  const [loadingServers, setLoadingServers] = useState(false);
   const [watchHistory, setWatchHistory] = useState<WatchHistory[]>([]);
   const [continueWatching, setContinueWatching] = useState<WatchHistory[]>([]);
   const [lastWatchedEpisode, setLastWatchedEpisode] = useState<{season: number, episode: number} | null>(null);
   const [currentPlayingEpisode, setCurrentPlayingEpisode] = useState<Episode | null>(null);
+  const [selectedEpisode, setSelectedEpisode] = useState<Episode | null>(null);
   const searchInputRef = useRef<TextInput>(null);
 
   // Load watch history from storage
@@ -264,7 +266,7 @@ const App = () => {
         }
         
         setEpisodes(json.data.posts || []);
-        setShowEpisodes(true);
+        setShowDetailsModal(true);
       } else {
         Alert.alert('Error', 'No se pudieron cargar los episodios');
       }
@@ -276,42 +278,80 @@ const App = () => {
     }
   };
 
-  // Fetch players and downloads for video
-  const fetchPlayers = async (id: number, mediaItem?: MediaItem, episode?: Episode) => {
+  // Fetch players for movie (to show in details modal)
+  const fetchMovieServers = async (id: number, mediaItem?: MediaItem) => {
+    setLoadingServers(true);
     try {
       const response = await fetch(`${API_BASE}/player?postId=${id}&demo=0`);
       const json = await response.json();
       if (json.data) {
         setPlayers(json.data.embeds || []);
         setDownloads(json.data.downloads || []);
-        setCurrentPlayingEpisode(episode || null);
-        setShowPlayer(true);
-        
-        // Save to watch history
-        if (mediaItem) {
-          const historyItem: WatchHistory = {
-            id: `${mediaItem._id}-${episode?._id || Date.now()}`,
-            mediaId: mediaItem._id,
-            mediaTitle: mediaItem.title,
-            mediaType: mediaItem.type,
-            poster: mediaItem.images.poster,
-            timestamp: Date.now(),
-            lastWatched: new Date().toISOString(),
-          };
-          
-          if (episode) {
-            historyItem.episodeId = episode._id;
-            historyItem.episodeNumber = episode.episode_number;
-            historyItem.seasonNumber = episode.season_number;
-            historyItem.episodeTitle = episode.title;
-          }
-          
-          await saveWatchHistory(historyItem);
-        }
       }
     } catch (error) {
-      console.error('Error fetching players:', error);
-      Alert.alert('Error', 'Error al cargar los reproductores');
+      console.error('Error fetching movie servers:', error);
+      Alert.alert('Error', 'Error al cargar los servidores');
+    } finally {
+      setLoadingServers(false);
+    }
+  };
+
+  // Fetch players for episode (to show in player modal)
+  const fetchEpisodeServers = async (episodeId: number, mediaItem: MediaItem, episode: Episode) => {
+    setLoadingServers(true);
+    try {
+      const response = await fetch(`${API_BASE}/player?postId=${episodeId}&demo=0`);
+      const json = await response.json();
+      if (json.data) {
+        setPlayers(json.data.embeds || []);
+        setDownloads(json.data.downloads || []);
+        setSelectedEpisode(episode);
+        setCurrentPlayingEpisode(episode);
+        setShowPlayer(true); // Abrir el modal de servidores
+      } else {
+        Alert.alert('Error', 'No hay servidores disponibles para este episodio');
+      }
+    } catch (error) {
+      console.error('Error fetching episode servers:', error);
+      Alert.alert('Error', 'Error al cargar los servidores');
+    } finally {
+      setLoadingServers(false);
+    }
+  };
+
+  // Play a specific server
+  const handlePlayServer = (url: string) => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    setSelectedPlayerUrl(url);
+    setShowPlayer(false);
+    
+    // Save to watch history
+    if (selectedMedia && currentPlayingEpisode) {
+      const historyItem: WatchHistory = {
+        id: `${selectedMedia._id}-${currentPlayingEpisode._id}`,
+        mediaId: selectedMedia._id,
+        mediaTitle: selectedMedia.title,
+        mediaType: selectedMedia.type,
+        poster: selectedMedia.images.poster,
+        episodeId: currentPlayingEpisode._id,
+        episodeNumber: currentPlayingEpisode.episode_number,
+        seasonNumber: currentPlayingEpisode.season_number,
+        episodeTitle: currentPlayingEpisode.title,
+        timestamp: Date.now(),
+        lastWatched: new Date().toISOString(),
+      };
+      saveWatchHistory(historyItem);
+    } else if (selectedMedia && selectedMedia.type === 'movies') {
+      const historyItem: WatchHistory = {
+        id: `${selectedMedia._id}-${Date.now()}`,
+        mediaId: selectedMedia._id,
+        mediaTitle: selectedMedia.title,
+        mediaType: selectedMedia.type,
+        poster: selectedMedia.images.poster,
+        timestamp: Date.now(),
+        lastWatched: new Date().toISOString(),
+      };
+      saveWatchHistory(historyItem);
     }
   };
 
@@ -324,14 +364,19 @@ const App = () => {
     }
   }, [activeTab]);
 
-  const handleMediaPress = (item: MediaItem) => {
+  const handleMediaPress = async (item: MediaItem) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     setSelectedMedia(item);
     setLastWatchedEpisode(null);
     setCurrentPlayingEpisode(null);
+    setEpisodes([]);
+    setSeasons([]);
+    setSelectedSeason('1');
+    setPlayers([]);
+    setDownloads([]);
     
+    // Para series y animes: cargar episodios
     if (item.type === 'tvshows' || item.type === 'animes') {
-      // Check if there's watch history for this media
       const history = watchHistory.find(h => h.mediaId === item._id && h.episodeId);
       if (history && history.seasonNumber && history.episodeNumber) {
         setLastWatchedEpisode({
@@ -339,23 +384,32 @@ const App = () => {
           episode: history.episodeNumber
         });
         setSelectedSeason(history.seasonNumber.toString());
-        fetchEpisodes(item._id, history.seasonNumber.toString(), item, history.episodeNumber);
+        await fetchEpisodes(item._id, history.seasonNumber.toString(), item, history.episodeNumber);
       } else {
-        fetchEpisodes(item._id, '1', item);
+        await fetchEpisodes(item._id, '1', item);
       }
-    } else {
-      fetchPlayers(item._id, item);
+    } 
+    // Para películas: primero cargar servidores, luego abrir modal
+    else if (item.type === 'movies') {
+      setLoadingServers(true);
+      await fetchMovieServers(item._id, item);
+      setShowDetailsModal(true);
     }
   };
 
+  // Función para reproducir servidor de película
+  const handlePlayMovieServer = (url: string) => {
+    handlePlayServer(url);
+    setShowDetailsModal(false);
+  };
+
   // Función para ir a los detalles de la serie/película/anime desde el reproductor
-  const handleViewDetails = () => {
+  const handleViewDetails = async () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     setShowPlayer(false);
     
     if (selectedMedia) {
       if (selectedMedia.type === 'tvshows' || selectedMedia.type === 'animes') {
-        // Para series/animes, abrir la lista de episodios
         const history = watchHistory.find(h => h.mediaId === selectedMedia._id && h.episodeId);
         if (history && history.seasonNumber && history.episodeNumber) {
           setLastWatchedEpisode({
@@ -363,13 +417,14 @@ const App = () => {
             episode: history.episodeNumber
           });
           setSelectedSeason(history.seasonNumber.toString());
-          fetchEpisodes(selectedMedia._id, history.seasonNumber.toString(), selectedMedia, history.episodeNumber);
+          await fetchEpisodes(selectedMedia._id, history.seasonNumber.toString(), selectedMedia, history.episodeNumber);
         } else {
-          fetchEpisodes(selectedMedia._id, '1', selectedMedia);
+          await fetchEpisodes(selectedMedia._id, '1', selectedMedia);
         }
       } else {
-        // Para películas, abrir los detalles (reproductores de nuevo)
-        fetchPlayers(selectedMedia._id, selectedMedia);
+        setLoadingServers(true);
+        await fetchMovieServers(selectedMedia._id, selectedMedia);
+        setShowDetailsModal(true);
       }
     }
   };
@@ -379,63 +434,51 @@ const App = () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     
     try {
-      // Si es un episodio (tiene episodeId), usar ese ID directamente para los reproductores
-      if (historyItem.episodeId) {
-        // Crear un objeto MediaItem mínimo con la información que tenemos
-        const tempMediaItem: MediaItem = {
-          _id: historyItem.mediaId,
-          title: historyItem.mediaTitle,
-          overview: '',
-          slug: '',
-          images: {
-            poster: historyItem.poster,
-            backdrop: '',
-            logo: ''
-          },
-          rating: '0',
-          type: historyItem.mediaType as 'movies' | 'animes' | 'tvshows',
-          release_date: '',
-          runtime: '0',
-          certification: ''
-        };
-        
-        setSelectedMedia(tempMediaItem);
-        setLastWatchedEpisode({
-          season: historyItem.seasonNumber || 1,
-          episode: historyItem.episodeNumber || 1
-        });
-        
-        // Llamar directamente a los reproductores con el ID del episodio
-        await fetchPlayers(historyItem.episodeId, tempMediaItem, {
-          _id: historyItem.episodeId,
-          title: historyItem.episodeTitle || `Episodio ${historyItem.episodeNumber}`,
-          overview: '',
-          episode_number: historyItem.episodeNumber || 1,
-          season_number: historyItem.seasonNumber || 1,
-          still_path: '',
-          runtime: '0'
-        });
-      } else {
-        // Si es una película, usar el mediaId directamente
-        const tempMediaItem: MediaItem = {
-          _id: historyItem.mediaId,
-          title: historyItem.mediaTitle,
-          overview: '',
-          slug: '',
-          images: {
-            poster: historyItem.poster,
-            backdrop: '',
-            logo: ''
-          },
-          rating: '0',
-          type: historyItem.mediaType as 'movies' | 'animes' | 'tvshows',
-          release_date: '',
-          runtime: '0',
-          certification: ''
-        };
-        
-        setSelectedMedia(tempMediaItem);
-        await fetchPlayers(historyItem.mediaId, tempMediaItem);
+      // Crear objeto MediaItem con la información del historial
+      const mediaItem: MediaItem = {
+        _id: historyItem.mediaId,
+        title: historyItem.mediaTitle,
+        overview: '',
+        slug: '',
+        images: {
+          poster: historyItem.poster,
+          backdrop: '',
+          logo: ''
+        },
+        rating: '0',
+        type: historyItem.mediaType as 'movies' | 'animes' | 'tvshows',
+        release_date: '',
+        runtime: '0',
+        certification: ''
+      };
+      
+      setSelectedMedia(mediaItem);
+      setLastWatchedEpisode(null);
+      setCurrentPlayingEpisode(null);
+      setEpisodes([]);
+      setSeasons([]);
+      setSelectedSeason('1');
+      setPlayers([]);
+      setDownloads([]);
+      
+      // Si es serie o anime, cargar episodios
+      if (mediaItem.type === 'tvshows' || mediaItem.type === 'animes') {
+        if (historyItem.episodeId && historyItem.seasonNumber && historyItem.episodeNumber) {
+          setLastWatchedEpisode({
+            season: historyItem.seasonNumber,
+            episode: historyItem.episodeNumber
+          });
+          setSelectedSeason(historyItem.seasonNumber.toString());
+          await fetchEpisodes(mediaItem._id, historyItem.seasonNumber.toString(), mediaItem, historyItem.episodeNumber);
+        } else {
+          await fetchEpisodes(mediaItem._id, '1', mediaItem);
+        }
+      } 
+      // Si es película, cargar servidores y abrir modal
+      else if (mediaItem.type === 'movies') {
+        setLoadingServers(true);
+        await fetchMovieServers(mediaItem._id, mediaItem);
+        setShowDetailsModal(true);
       }
     } catch (error) {
       console.error('Error in continue watching:', error);
@@ -445,8 +488,10 @@ const App = () => {
 
   const handleEpisodePress = (episode: Episode) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    setShowEpisodes(false);
-    fetchPlayers(episode._id, selectedMedia!, episode);
+    setShowDetailsModal(false);
+    if (selectedMedia) {
+      fetchEpisodeServers(episode._id, selectedMedia, episode);
+    }
   };
 
   const handleDownload = (url: string) => {
@@ -587,25 +632,67 @@ const App = () => {
     );
   };
 
-  const renderPlayerCard = ({ item }: { item: Player }) => (
+  // Render para servidores de película
+  const renderMovieServerCard = ({ item }: { item: Player }) => (
     <TouchableOpacity
-      style={styles.playerCard}
-      onPress={() => {
-        setSelectedPlayerUrl(item.url);
-        setShowPlayer(false);
-      }}
+      style={styles.movieServerCard}
+      onPress={() => handlePlayMovieServer(item.url)}
     >
-      <Text style={styles.playerServer}>{item.server}</Text>
-      <Text style={styles.playerQuality}>{item.quality}</Text>
-      <Text style={styles.playerLang}>{item.lang}</Text>
+      <View style={styles.movieServerCardContent}>
+        <Text style={styles.movieServerName}>{item.server}</Text>
+        <View style={styles.movieServerBadges}>
+          <Text style={styles.movieServerQuality}>{item.quality}</Text>
+          <Text style={styles.movieServerLang}>{item.lang}</Text>
+        </View>
+      </View>
+      <View style={styles.movieServerPlayButton}>
+        <Text style={styles.playIcon}>▶</Text>
+      </View>
     </TouchableOpacity>
   );
 
-  const renderDownloadCard = ({ item }: { item: Download }) => (
-    <TouchableOpacity style={styles.downloadCard} onPress={() => handleDownload(item.url)}>
-      <Text style={styles.downloadQuality}>{item.quality}</Text>
-      <Text style={styles.downloadLang}>{item.lang}</Text>
-      <Text style={styles.downloadServer}>{item.server}</Text>
+  const renderMovieDownloadCard = ({ item }: { item: Download }) => (
+    <TouchableOpacity style={styles.movieDownloadCard} onPress={() => handleDownload(item.url)}>
+      <View style={styles.movieDownloadCardContent}>
+        <Text style={styles.movieDownloadQuality}>{item.quality}</Text>
+        <Text style={styles.movieDownloadLang}>{item.lang}</Text>
+        <Text style={styles.movieDownloadServer}>{item.server}</Text>
+      </View>
+      <View style={styles.movieDownloadButton}>
+        <Text style={styles.downloadIcon}>⬇️</Text>
+      </View>
+    </TouchableOpacity>
+  );
+
+  // Render para servidores de episodios
+  const renderEpisodeServerCard = ({ item }: { item: Player }) => (
+    <TouchableOpacity
+      style={styles.movieServerCard}
+      onPress={() => handlePlayServer(item.url)}
+    >
+      <View style={styles.movieServerCardContent}>
+        <Text style={styles.movieServerName}>{item.server}</Text>
+        <View style={styles.movieServerBadges}>
+          <Text style={styles.movieServerQuality}>{item.quality}</Text>
+          <Text style={styles.movieServerLang}>{item.lang}</Text>
+        </View>
+      </View>
+      <View style={styles.movieServerPlayButton}>
+        <Text style={styles.playIcon}>▶</Text>
+      </View>
+    </TouchableOpacity>
+  );
+
+  const renderEpisodeDownloadCard = ({ item }: { item: Download }) => (
+    <TouchableOpacity style={styles.movieDownloadCard} onPress={() => handleDownload(item.url)}>
+      <View style={styles.movieDownloadCardContent}>
+        <Text style={styles.movieDownloadQuality}>{item.quality}</Text>
+        <Text style={styles.movieDownloadLang}>{item.lang}</Text>
+        <Text style={styles.movieDownloadServer}>{item.server}</Text>
+      </View>
+      <View style={styles.movieDownloadButton}>
+        <Text style={styles.downloadIcon}>⬇️</Text>
+      </View>
     </TouchableOpacity>
   );
 
@@ -640,106 +727,149 @@ const App = () => {
     </ScrollView>
   );
 
-  // Episodes Modal Component
-  const EpisodesModal = () => (
-    <Modal visible={showEpisodes} animationType="slide" onRequestClose={() => setShowEpisodes(false)}>
-      <View style={styles.fullScreenModal}>
-        <StatusBar barStyle="light-content" />
-        
-        {loadingEpisodes ? (
-          <View style={styles.loadingContainer}>
-            <ActivityIndicator size="large" color="#e50914" />
-            <Text style={styles.loadingText}>Cargando episodios...</Text>
-          </View>
-        ) : (
-          <ScrollView style={styles.episodesScrollView} showsVerticalScrollIndicator={true}>
-            <View style={styles.episodesMainContainer}>
-              {/* Header con información de la serie */}
-              <View style={styles.headerContainer}>
-                <View style={styles.posterContainer}>
-                  <Image
-                    source={{ uri: `https://la.movie/wp-content/uploads${selectedMedia?.images.poster}` }}
-                    style={styles.smallPoster}
-                    resizeMode="cover"
-                  />
-                </View>
-                <View style={styles.infoHeader}>
-                  <Text style={styles.serieTitle} numberOfLines={2}>
-                    {selectedMedia?.title}
-                  </Text>
-                  <View style={styles.ratingRow}>
-                    <Text style={styles.ratingText}>⭐ {selectedMedia?.rating}</Text>
-                    <Text style={styles.yearText}>
-                      {selectedMedia?.release_date ? new Date(selectedMedia.release_date).getFullYear() : 'N/A'}
-                    </Text>
-                    <Text style={styles.certificationText}>{selectedMedia?.certification || 'N/A'}</Text>
+  // Details Modal Component (para series, animes y películas)
+  const DetailsModal = () => {
+    const isMovie = selectedMedia?.type === 'movies';
+    const isSeries = selectedMedia?.type === 'tvshows' || selectedMedia?.type === 'animes';
+    
+    return (
+      <Modal visible={showDetailsModal} animationType="slide" onRequestClose={() => setShowDetailsModal(false)}>
+        <View style={styles.fullScreenModal}>
+          <StatusBar barStyle="light-content" />
+          
+          {/* Mostrar loading SOLO si está cargando episodios O cargando servidores de película */}
+          {(loadingEpisodes || (isMovie && loadingServers)) ? (
+            <View style={styles.loadingContainer}>
+              <ActivityIndicator size="large" color="#e50914" />
+              <Text style={styles.loadingText}>
+                {isMovie ? 'Cargando servidores...' : 'Cargando episodios...'}
+              </Text>
+            </View>
+          ) : (
+            <ScrollView style={styles.episodesScrollView} showsVerticalScrollIndicator={true}>
+              <View style={styles.episodesMainContainer}>
+                {/* Header con información de la serie/película */}
+                <View style={styles.headerContainer}>
+                  <View style={styles.posterContainer}>
+                    <Image
+                      source={{ uri: `https://la.movie/wp-content/uploads${selectedMedia?.images.poster}` }}
+                      style={styles.smallPoster}
+                      resizeMode="cover"
+                    />
                   </View>
-                  <Text style={styles.descriptionText} numberOfLines={3}>
-                    {selectedMedia?.overview || 'No hay descripción disponible.'}
-                  </Text>
-                  {lastWatchedEpisode && (
-                    <View style={styles.resumeInfo}>
-                      <Text style={styles.resumeInfoText}>
-                        📍 Continuar desde Temp {lastWatchedEpisode.season} - Ep {lastWatchedEpisode.episode}
+                  <View style={styles.infoHeader}>
+                    <Text style={styles.serieTitle} numberOfLines={2}>
+                      {selectedMedia?.title}
+                    </Text>
+                    <View style={styles.ratingRow}>
+                      <Text style={styles.ratingText}>⭐ {selectedMedia?.rating}</Text>
+                      <Text style={styles.yearText}>
+                        {selectedMedia?.release_date ? new Date(selectedMedia.release_date).getFullYear() : 'N/A'}
                       </Text>
+                      <Text style={styles.certificationText}>{selectedMedia?.certification || 'N/A'}</Text>
                     </View>
-                  )}
-                </View>
-                <TouchableOpacity 
-                  style={styles.closeButtonEpisode}
-                  onPress={() => setShowEpisodes(false)}
-                >
-                  <Text style={styles.closeButtonText}>✕</Text>
-                </TouchableOpacity>
-              </View>
-
-              {/* Seasons selector */}
-              {seasons.length > 0 && (
-                <View style={styles.seasonsContainer}>
-                  <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.seasonsScroll}>
-                    {seasons.map((season) => (
-                      <TouchableOpacity
-                        key={season}
-                        style={[styles.seasonButton, selectedSeason === season && styles.activeSeasonButton]}
-                        onPress={() => {
-                          setSelectedSeason(season);
-                          fetchEpisodes(selectedMedia!._id, season, selectedMedia!);
-                        }}
-                      >
-                        <Text style={[styles.seasonButtonText, selectedSeason === season && styles.activeSeasonText]}>
-                          Temporada {season}
+                    <Text style={styles.descriptionText} numberOfLines={3}>
+                      {selectedMedia?.overview || 'No hay descripción disponible.'}
+                    </Text>
+                    {isSeries && lastWatchedEpisode && (
+                      <View style={styles.resumeInfo}>
+                        <Text style={styles.resumeInfoText}>
+                          📍 Continuar desde Temp {lastWatchedEpisode.season} - Ep {lastWatchedEpisode.episode}
                         </Text>
-                      </TouchableOpacity>
-                    ))}
-                  </ScrollView>
+                      </View>
+                    )}
+                  </View>
+                  <TouchableOpacity 
+                    style={styles.closeButtonEpisode}
+                    onPress={() => setShowDetailsModal(false)}
+                  >
+                    <Text style={styles.closeButtonText}>✕</Text>
+                  </TouchableOpacity>
                 </View>
-              )}
 
-              {/* Lista de episodios */}
-              <View style={styles.episodesListContainer}>
-                <Text style={styles.episodesSectionTitle}>
-                  📋 Episodios ({episodes.length})
-                </Text>
-                {episodes.length > 0 ? (
-                  <FlatList
-                    data={episodes}
-                    renderItem={renderEpisodeCardVertical}
-                    keyExtractor={(item, index) => `${item._id}-${index}`}
-                    scrollEnabled={false}
-                    showsVerticalScrollIndicator={false}
-                  />
-                ) : (
-                  <View style={styles.emptyEpisodesContainer}>
-                    <Text style={styles.emptyEpisodesText}>No hay episodios disponibles para esta temporada</Text>
+                {/* Para películas: mostrar servidores y descargas directamente */}
+                {isMovie && (
+                  <>
+                    {/* Servidores de reproducción */}
+                    <View style={styles.movieServersSection}>
+                      <Text style={styles.modalSectionTitle}>🎥 Servidores de Reproducción</Text>
+                      {players.length > 0 ? (
+                        players.map((item, index) => (
+                          <React.Fragment key={index}>
+                            {renderMovieServerCard({ item })}
+                          </React.Fragment>
+                        ))
+                      ) : (
+                        <View style={styles.emptyServersContainer}>
+                          <Text style={styles.emptyServersText}>No hay servidores disponibles</Text>
+                        </View>
+                      )}
+                    </View>
+
+                    {/* Descargas */}
+                    {downloads.length > 0 && (
+                      <View style={styles.movieDownloadsSection}>
+                        <Text style={styles.modalSectionTitle}>⬇️ Descargas</Text>
+                        {downloads.map((item, index) => (
+                          <React.Fragment key={index}>
+                            {renderMovieDownloadCard({ item })}
+                          </React.Fragment>
+                        ))}
+                      </View>
+                    )}
+                  </>
+                )}
+
+                {/* Para series: mostrar selector de temporadas y lista de episodios */}
+                {isSeries && seasons.length > 0 && (
+                  <View style={styles.seasonsContainer}>
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.seasonsScroll}>
+                      {seasons.map((season) => (
+                        <TouchableOpacity
+                          key={season}
+                          style={[styles.seasonButton, selectedSeason === season && styles.activeSeasonButton]}
+                          onPress={() => {
+                            setSelectedSeason(season);
+                            fetchEpisodes(selectedMedia!._id, season, selectedMedia!);
+                          }}
+                        >
+                          <Text style={[styles.seasonButtonText, selectedSeason === season && styles.activeSeasonText]}>
+                            Temporada {season}
+                          </Text>
+                        </TouchableOpacity>
+                      ))}
+                    </ScrollView>
+                  </View>
+                )}
+
+                {/* Para series: lista de episodios */}
+                {isSeries && (
+                  <View style={styles.episodesListContainer}>
+                    <Text style={styles.episodesSectionTitle}>
+                      📋 Episodios ({episodes.length})
+                    </Text>
+                    {episodes.length > 0 ? (
+                      <FlatList
+                        data={episodes}
+                        renderItem={renderEpisodeCardVertical}
+                        keyExtractor={(item, index) => `${item._id}-${index}`}
+                        scrollEnabled={false}
+                        showsVerticalScrollIndicator={false}
+                      />
+                    ) : !loadingEpisodes && (
+                      <View style={styles.emptyEpisodesContainer}>
+                        <Text style={styles.emptyEpisodesText}>No hay episodios disponibles para esta temporada</Text>
+                      </View>
+                    )}
                   </View>
                 )}
               </View>
-            </View>
-          </ScrollView>
-        )}
-      </View>
-    </Modal>
-  );
+            </ScrollView>
+          )}
+        </View>
+      </Modal>
+    );
+  };
 
   return (
     <View style={styles.container}>
@@ -811,7 +941,7 @@ const App = () => {
           )}
         </View>
 
-        {/* Right Content - AHORA TAMBIÉN MUESTRA RESULTADOS DE BÚSQUEDA EN HOME */}
+        {/* Right Content */}
         <View style={styles.rightCatalog}>
           {isSearching ? (
             <FlatList
@@ -865,7 +995,7 @@ const App = () => {
         </View>
       </View>
 
-      {/* Players and Downloads Modal CON BOTÓN VER DETALLES */}
+      {/* Players Modal (para episodios de series/animes) */}
       <Modal visible={showPlayer} animationType="slide" onRequestClose={() => setShowPlayer(false)}>
         <View style={styles.fullScreenModal}>
           <LinearGradient colors={['#1a1a2e', '#16213e']} style={styles.modalHeader}>
@@ -881,7 +1011,9 @@ const App = () => {
             </View>
             <View style={styles.modalHeaderButtons}>
               <TouchableOpacity onPress={handleViewDetails} style={styles.detailsButton}>
-                <Text style={styles.detailsButtonText}>Episodios</Text>
+                <Text style={styles.detailsButtonText}>
+                  {selectedMedia?.type === 'movies' ? '🎬 Detalles' : '📺 Episodios'}
+                </Text>
               </TouchableOpacity>
               <TouchableOpacity onPress={() => setShowPlayer(false)} style={styles.closeButton}>
                 <Text style={styles.closeButtonText}>✕</Text>
@@ -889,46 +1021,38 @@ const App = () => {
             </View>
           </LinearGradient>
           
-          <ScrollView style={styles.playerScrollView}>
-            <Text style={styles.modalSectionTitle}>🎥 Servidores de Reproducción</Text>
-            {players.map((item, index) => (
-              <TouchableOpacity
-                key={index}
-                style={styles.playerCard}
-                onPress={() => {
-                  setSelectedPlayerUrl(item.url);
-                  setShowPlayer(false);
-                }}
-              >
-                <Text style={styles.playerServer}>{item.server}</Text>
-                <Text style={styles.playerQuality}>{item.quality}</Text>
-                <Text style={styles.playerLang}>{item.lang}</Text>
-              </TouchableOpacity>
-            ))}
-            
-            {downloads.length > 0 && (
-              <>
-                <Text style={styles.modalSectionTitle}>⬇️ Descargas</Text>
-                {downloads.map((item, index) => (
-                  <TouchableOpacity
-                    key={index}
-                    style={styles.downloadCard}
-                    onPress={() => handleDownload(item.url)}
-                  >
-                    <Text style={styles.downloadQuality}>{item.quality}</Text>
-                    <Text style={styles.downloadLang}>{item.lang}</Text>
-                    <Text style={styles.downloadServer}>{item.server}</Text>
-                  </TouchableOpacity>
-                ))}
-              </>
-            )}
-            
-            {players.length === 0 && downloads.length === 0 && (
-              <View style={styles.emptyContainer}>
-                <Text style={styles.emptyText}>No hay servidores disponibles</Text>
-              </View>
-            )}
-          </ScrollView>
+          {loadingServers ? (
+            <View style={styles.loadingContainer}>
+              <ActivityIndicator size="large" color="#e50914" />
+              <Text style={styles.loadingText}>Cargando servidores...</Text>
+            </View>
+          ) : (
+            <ScrollView style={styles.playerScrollView}>
+              <Text style={styles.modalSectionTitle}>🎥 Servidores de Reproducción</Text>
+              {players.map((item, index) => (
+                <React.Fragment key={index}>
+                  {renderEpisodeServerCard({ item })}
+                </React.Fragment>
+              ))}
+              
+              {downloads.length > 0 && (
+                <>
+                  <Text style={styles.modalSectionTitle}>⬇️ Descargas</Text>
+                  {downloads.map((item, index) => (
+                    <React.Fragment key={index}>
+                      {renderEpisodeDownloadCard({ item })}
+                    </React.Fragment>
+                  ))}
+                </>
+              )}
+              
+              {players.length === 0 && downloads.length === 0 && (
+                <View style={styles.emptyContainer}>
+                  <Text style={styles.emptyText}>No hay servidores disponibles</Text>
+                </View>
+              )}
+            </ScrollView>
+          )}
         </View>
       </Modal>
 
@@ -953,8 +1077,8 @@ const App = () => {
         </View>
       </Modal>
 
-      {/* Episodes Modal */}
-      <EpisodesModal />
+      {/* Details Modal (para series, animes y películas) */}
+      <DetailsModal />
     </View>
   );
 };
@@ -1469,6 +1593,121 @@ const styles = StyleSheet.create({
     backgroundColor: '#e50914',
     justifyContent: 'center',
     alignItems: 'center',
+  },
+  // Estilos para servidores de película dentro del modal
+  movieServersSection: {
+    marginBottom: 20,
+  },
+  movieDownloadsSection: {
+    marginBottom: 20,
+  },
+  movieServerCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#1a1a2e',
+    borderRadius: 12,
+    marginBottom: 10,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: '#2a2a3e',
+  },
+  movieServerCardContent: {
+    flex: 1,
+  },
+  movieServerName: {
+    color: '#fff',
+    fontSize: 16,
+    fontWeight: 'bold',
+    marginBottom: 6,
+  },
+  movieServerBadges: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  movieServerQuality: {
+    backgroundColor: '#e50914',
+    color: '#fff',
+    fontSize: 11,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 12,
+    overflow: 'hidden',
+  },
+  movieServerLang: {
+    backgroundColor: '#4caf50',
+    color: '#fff',
+    fontSize: 11,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 12,
+    overflow: 'hidden',
+  },
+  movieServerPlayButton: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: '#e50914',
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginLeft: 12,
+  },
+  movieDownloadCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#2a2a3e',
+    borderRadius: 12,
+    marginBottom: 10,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: '#3a3a4e',
+  },
+  movieDownloadCardContent: {
+    flex: 1,
+  },
+  movieDownloadQuality: {
+    color: '#4caf50',
+    fontSize: 15,
+    fontWeight: 'bold',
+    marginBottom: 4,
+  },
+  movieDownloadLang: {
+    color: '#ccc',
+    fontSize: 12,
+    marginBottom: 2,
+  },
+  movieDownloadServer: {
+    color: '#888',
+    fontSize: 11,
+  },
+  movieDownloadButton: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: '#2196f3',
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginLeft: 12,
+  },
+  downloadIcon: {
+    fontSize: 20,
+  },
+  loadingServersContainer: {
+    paddingVertical: 40,
+    alignItems: 'center',
+  },
+  loadingServersText: {
+    color: '#fff',
+    marginTop: 10,
+  },
+  emptyServersContainer: {
+    paddingVertical: 30,
+    alignItems: 'center',
+  },
+  emptyServersText: {
+    color: '#888',
+    fontSize: 14,
   },
   seasonsContainer: {
     marginBottom: 20,
